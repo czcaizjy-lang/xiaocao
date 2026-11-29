@@ -818,20 +818,26 @@
         pushU32(end, centralSize); pushU32(end, offset); pushU16(end, 0);
         return new Blob([...chunks, ...central, new Uint8Array(end)], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
       };
-      const makeXlsx = (sheetName, headers, rows, styles) => {
-        const sheet = excelSheetXml(headers, rows, styles);
+      // 2026-11-30：支持多张表（达人导出拆「达人概览 / 达人商品明细」）。makeXlsx 保留为单表薄封装。
+      const makeXlsxMulti = sheets => {
+        const rendered = sheets.map(sheet => ({name: sheet.name, xml: excelSheetXml(sheet.headers, sheet.rows, sheet.styles)}));
+        const sheetOverrides = rendered.map((_, index) => `<Override PartName="/xl/worksheets/sheet${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('');
+        const sheetEntries = rendered.map((sheet, index) => `<sheet name="${xmlEsc(sheet.name)}" sheetId="${index + 1}" r:id="rId${index + 1}"/>`).join('');
+        const sheetRels = rendered.map((_, index) => `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join('');
+        const stylesRelId = `rId${rendered.length + 1}`;
         const files = [
-          {name:'[Content_Types].xml', data:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>'},
+          {name:'[Content_Types].xml', data:`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheetOverrides}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`},
           {name:'_rels/.rels', data:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>'},
           {name:'docProps/core.xml', data:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>Codex</dc:creator><dc:title>蕉下达播商品看板导出</dc:title><cp:lastModifiedBy>Codex</cp:lastModifiedBy></cp:coreProperties>'},
           {name:'docProps/app.xml', data:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Codex Dashboard</Application></Properties>'},
-          {name:'xl/workbook.xml', data:`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${xmlEsc(sheetName)}" sheetId="1" r:id="rId1"/></sheets></workbook>`},
-          {name:'xl/_rels/workbook.xml.rels', data:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'},
-          {name:'xl/styles.xml', data:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="#,##0.00"/><numFmt numFmtId="165" formatCode="0.0%"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Microsoft YaHei"/></font><font><b/><sz val="11"/><name val="Microsoft YaHei"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="D9E7FF"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="1" fillId="1" borderId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/></cellXfs></styleSheet>'},
-          {name:'xl/worksheets/sheet1.xml', data:sheet},
+          {name:'xl/workbook.xml', data:`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheetEntries}</sheets></workbook>`},
+          {name:'xl/_rels/workbook.xml.rels', data:`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheetRels}<Relationship Id="${stylesRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`},
+          {name:'xl/styles.xml', data:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="#,##0.00"/><numFmt numFmtId="165" formatCode="0.0%"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Microsoft YaHei"/></font><font><b/><sz val="11"/><name val="Microsoft YaHei"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFD9E7FF"/><bgColor rgb="FFD9E7FF"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="1" fillId="1" borderId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/></cellXfs></styleSheet>'},
+          ...rendered.map((sheet, index) => ({name:`xl/worksheets/sheet${index + 1}.xml`, data:sheet.xml})),
         ];
         return zipStore(files);
       };
+      const makeXlsx = (sheetName, headers, rows, styles) => makeXlsxMulti([{name:sheetName, headers, rows, styles}]);
       const downloadBlob = (blob, filename) => {
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
@@ -855,18 +861,19 @@
         const query = state.search.trim().toLowerCase();
         const groups = groupRows(talentRows(rows), talentKey).map(([key, list]) => ({key, list, name:list[0].talentName || '未归属达人', mode:list[0].mode, stat:summarize(list)})).filter(item => !query || [item.key,item.name,item.mode,...item.list.map(row => row.projectCode)].some(value => String(value || '').toLowerCase().includes(query)));
         sortItems(groups);
-        const headers = ['层级','达人/商品名称','主播ID/项目编号','业务模式','支付总GMV','直播GMV','短视频GMV','商品卡GMV',incomeTableLabel(),'结算率'];
-        const data = groups.flatMap(item => {
-          const products = groupRows(item.list, row => row.projectCode || row.productId)
-            .map(([key, list]) => ({key, name:displayName(list[0]), stat:summarize(list)}))
-            .sort((a,b) => b.stat.gmv - a.stat.gmv)
-            .slice(0, TALENT_TOP_PRODUCTS);   // 2026-11-29：与页面展开一致，Top 商品数走同一常量（原写死 5）
-          return [
-            ['达人概览',item.name,item.key,item.mode,item.stat.gmv,item.stat.live,item.stat.video,item.stat.card,item.stat.income,item.stat.settlementRate],
-            ...products.map(product => ['Top商品',product.name,product.key,item.name,product.stat.gmv,product.stat.live,product.stat.video,product.stat.card,product.stat.income,product.stat.settlementRate]),
-          ];
-        });
-        downloadBlob(makeXlsx('达人明细', headers, data, [0,0,0,0,2,2,2,2,2,3]), `蕉下达人明细_${modeLabel}_${datePart}.xlsx`);
+        // 2026-11-30：达人下载拆两张表——「达人概览」「达人商品明细」，字段与看板达人排名表 / Top 商品子行一致
+        const overviewHeaders = ['排名','达人昵称','主播ID','业务模式','支付总GMV','直播GMV','短视频GMV','商品卡GMV',incomeTableLabel(),'结算率'];
+        const overviewRows = groups.map((item, index) => [index + 1, item.name, item.key, item.mode, item.stat.gmv, item.stat.live, item.stat.video, item.stat.card, item.stat.income, item.stat.settlementRate]);
+        const productHeaders = ['达人昵称','主播ID','商品排名','商品名称','项目编号','支付总GMV','直播GMV','短视频GMV','商品卡GMV',incomeTableLabel(),'结算率'];
+        const productRows = groups.flatMap(item => groupRows(item.list, row => row.projectCode || row.productId)
+          .map(([key, list]) => ({key, name:displayName(list[0]), stat:summarize(list)}))
+          .sort((a,b) => b.stat.gmv - a.stat.gmv)
+          .slice(0, TALENT_TOP_PRODUCTS)   // 2026-11-29：与页面展开一致，Top 商品数走同一常量（原写死 5）
+          .map((product, index) => [item.name, item.key, index + 1, product.name, product.key, product.stat.gmv, product.stat.live, product.stat.video, product.stat.card, product.stat.income, product.stat.settlementRate]));
+        downloadBlob(makeXlsxMulti([
+          {name:'达人概览', headers:overviewHeaders, rows:overviewRows, styles:[0,0,0,0,2,2,2,2,2,3]},
+          {name:'达人商品明细', headers:productHeaders, rows:productRows, styles:[0,0,0,0,0,2,2,2,2,2,3]},
+        ]), `蕉下达人明细_${modeLabel}_${datePart}.xlsx`);
       };
       const sortButton = (label, key) => {
         const active = state.sortKey === key;
