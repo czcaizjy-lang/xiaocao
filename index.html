@@ -846,12 +846,27 @@
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       };
+      // 2026-11-29（二十八次）：商品维度的大类/中类统一在这里取（组内首个非占位值），
+      // 商品视图搜索、品类 tag、导出三处共用同一口径。
+      // 注意：对外版 payload 的 product dims 只有前 4 项（项目编码/商品名/大类/中类），
+      // 小类在构建侧被刻意裁掉（public_row_dims 不泄漏小类/毛利率/结算率），所以这里只能到大类+中类。
+      const CATEGORY_PLACEHOLDERS = new Set(['', '待确认品类', '待确认中类', '待确认小类', '待确认', '小类待映射']);
+      const productCategoryDims = list => {
+        const pick = (field, fallback) => {
+          const value = (list || []).map(row => String(row[field] || '').trim()).find(text => !CATEGORY_PLACEHOLDERS.has(text));
+          return value || fallback;
+        };
+        return {major: pick('category', '待确认品类'), middle: pick('categoryMiddle', '待确认中类')};
+      };
       const exportRows = (kind, rows) => {
         const modeLabel = modeOptions.find(item => item.id === state.mode)?.label || '总览';
         const datePart = `${state.start.replaceAll('-','')}-${state.end.replaceAll('-','')}`;
         if (kind === 'product') {
           const query = state.search.trim().toLowerCase();
-          const groups = groupRows(rows, row => row.projectCode || row.productId).map(([key, list]) => ({key, list, name:displayName(list[0]), category:list[0].category || '待确认品类', stat:summarize(list)})).filter(item => !query || [item.key,item.name,item.category].some(value => String(value).toLowerCase().includes(query)));
+          const groups = groupRows(rows, row => row.projectCode || row.productId).map(([key, list]) => {
+            const dims = productCategoryDims(list);
+            return {key, list, name:displayName(list[0]), category:dims.major, categoryMiddle:dims.middle, stat:summarize(list)};
+          }).filter(item => !query || [item.key,item.name,item.category,item.categoryMiddle].some(value => String(value).toLowerCase().includes(query)));
           sortItems(groups);
           const headers = ['商品名称','项目编号','品类','支付总GMV','直播GMV','短视频GMV','商品卡GMV',incomeTableLabel(),'结算率'];
           const data = groups.map(item => [item.name,item.key,item.category,item.stat.gmv,item.stat.live,item.stat.video,item.stat.card,item.stat.income,item.stat.settlementRate]);
@@ -1006,7 +1021,7 @@
       }
 
       function renderControls() {
-        const search = ['product','talent'].includes(state.view) ? `<input id="search-input" class="search-box" type="search" value="${esc(state.search)}" placeholder="${state.view === 'product' ? '搜索商品、项目编码或品类' : '搜索达人、主播ID或项目编码'}" aria-label="搜索">` : '';
+        const search = ['product','talent'].includes(state.view) ? `<input id="search-input" class="search-box" type="search" value="${esc(state.search)}" placeholder="${state.view === 'product' ? '搜索商品、项目编码或品类（大/中类）' : '搜索达人、主播ID或项目编码'}" aria-label="搜索">` : '';
         $('#controls').innerHTML = `<div class="control-band">
           <div class="control-group"><span class="control-label">统计时间</span><div class="segmented" role="group" aria-label="查看粒度">${['month','week','day'].map(grain => `<button type="button" class="${state.grain === grain ? 'active' : ''}" data-grain="${grain}" aria-pressed="${state.grain === grain}">${grain === 'month' ? '按月' : grain === 'week' ? '按周' : '按天'}</button>`).join('')}</div><button type="button" class="date-trigger" id="date-trigger" aria-expanded="${state.pickerOpen}"><span>${rangeLabel()}</span><span aria-hidden="true">⌄</span></button></div>
           ${search ? `<div class="control-group"><span class="control-label">搜索</span>${search}</div>` : ''}
@@ -1390,10 +1405,23 @@
       }
 
       function productView(rows, stat) {
-        const groups = groupRows(rows, row => row.projectCode || row.productId).map(([key, list]) => ({key, list, name:displayName(list[0]), category:list[0].category || '待确认品类', stat:summarize(list)})).filter(item => {
-          const query = state.search.trim().toLowerCase();
-          return !query || [item.key,item.name,item.category].some(value => String(value).toLowerCase().includes(query));
-        });
+        // 2026-11-29（二十八次）：商品搜索支持大类 + 中类（对外版没有下发小类，见 productCategoryDims 注释）。
+        // 命中中类而大类未命中时，品类列显示「中类 · xxx」，让命中原因可见。
+        const query = state.search.trim().toLowerCase();
+        const matchQuery = value => String(value || '').toLowerCase().includes(query);
+        const groups = groupRows(rows, row => row.projectCode || row.productId).map(([key, list]) => {
+          const dims = productCategoryDims(list);
+          return {key, list, name:displayName(list[0]), category:dims.major, categoryMiddle:dims.middle, stat:summarize(list)};
+        }).filter(item => !query || [item.key,item.name,item.category,item.categoryMiddle].some(matchQuery));
+        const categoryTag = item => {
+          const title = ` title="${esc(item.category)} › ${esc(item.categoryMiddle)}"`;
+          // 只在「商品名/编码没命中、靠品类命中」时才改标签，标签始终用来解释这行为什么被搜出来
+          if (query && !matchQuery(item.name) && !matchQuery(item.key) && !matchQuery(item.category)
+              && matchQuery(item.categoryMiddle) && !CATEGORY_PLACEHOLDERS.has(item.categoryMiddle)) {
+            return `<span class="tag"${title}>中类 · ${esc(item.categoryMiddle)}</span>`;
+          }
+          return `<span class="tag"${title}>${esc(item.category)}</span>`;
+        };
         sortItems(groups);
         const maxGmv = Math.max(1, ...groups.map(item => item.stat.gmv));
         const body = groups.map(item => {
@@ -1401,10 +1429,10 @@
           const talentGroups = groupRows(talentRows(item.list), talentKey).map(([key, list]) => ({key, list, name:list[0].talentName || '未归属达人', mode:list[0].mode, stat:summarize(list)})).sort((a,b) => b.stat.gmv - a.stat.gmv);
           const maxTalentGmv = Math.max(1, ...talentGroups.map(talent => talent.stat.gmv));
           const child = expanded ? talentGroups.map(talent => `<tr class="child-row"><td><div class="name-cell"><span class="name-stack"><b>${esc(talent.name)}</b><small>${esc(talent.mode)}${talent.key ? ` · ${esc(talent.key)}` : ''}</small></span></div></td><td><span class="tag neutral">${esc(item.key)}</span></td><td class="num visual-number"><strong>${money(talent.stat.gmv)}</strong><div class="mini-bar gmv"><i style="width:${Math.max(0,Math.min(100,talent.stat.gmv / maxTalentGmv * 100))}%"></i></div></td><td class="num">${money(talent.stat.live)}</td><td class="num">${money(talent.stat.video)}</td><td class="num">${money(talent.stat.card)}</td><td class="num"></td><td class="num"></td><td class="num"></td></tr>`).join('') : '';
-          return `<tr class="data-row ${expanded ? 'expanded' : ''}" data-product-key="${esc(item.key)}"><td><div class="name-cell"><button type="button" class="expander" data-toggle-product="${esc(item.key)}" aria-expanded="${expanded}" aria-label="${expanded ? '收起' : '展开'}达人明细">${expanded ? '▾' : '▸'}</button><span class="name-stack"><button type="button" class="product-name-button" data-open-product="${esc(item.key)}" title="查看库存与交付详情">${esc(item.name)}</button><small>${esc(item.key)} · ${talentGroups.length} 位达人</small></span></div></td><td><span class="tag">${esc(item.category)}</span></td><td class="num visual-number"><button type="button" class="talent-gmv-trigger" data-daily-product="${esc(item.key)}" title="查看每日支付GMV趋势"><strong>${money(item.stat.gmv)}</strong><div class="mini-bar gmv"><i style="width:${Math.max(0,Math.min(100,item.stat.gmv / maxGmv * 100))}%"></i></div></button></td><td class="num">${money(item.stat.live)}</td><td class="num">${money(item.stat.video)}</td><td class="num">${money(item.stat.card)}</td><td class="num">${money(item.stat.income)}</td><td class="num">${pct(item.stat.settlementRate)}</td></tr>${child}`;
+          return `<tr class="data-row ${expanded ? 'expanded' : ''}" data-product-key="${esc(item.key)}"><td><div class="name-cell"><button type="button" class="expander" data-toggle-product="${esc(item.key)}" aria-expanded="${expanded}" aria-label="${expanded ? '收起' : '展开'}达人明细">${expanded ? '▾' : '▸'}</button><span class="name-stack"><button type="button" class="product-name-button" data-open-product="${esc(item.key)}" title="查看库存与交付详情">${esc(item.name)}</button><small>${esc(item.key)} · ${talentGroups.length} 位达人</small></span></div></td><td>${categoryTag(item)}</td><td class="num visual-number"><button type="button" class="talent-gmv-trigger" data-daily-product="${esc(item.key)}" title="查看每日支付GMV趋势"><strong>${money(item.stat.gmv)}</strong><div class="mini-bar gmv"><i style="width:${Math.max(0,Math.min(100,item.stat.gmv / maxGmv * 100))}%"></i></div></button></td><td class="num">${money(item.stat.live)}</td><td class="num">${money(item.stat.video)}</td><td class="num">${money(item.stat.card)}</td><td class="num">${money(item.stat.income)}</td><td class="num">${pct(item.stat.settlementRate)}</td></tr>${child}`;
         }).join('');
         const empty = state.search ? '没有匹配商品，请修改搜索条件。' : '当前范围暂无商品数据，请调整统计时间或业务模式。';
-        return `${renderMetrics(stat)}<section class="panel"><div class="panel-head"><div><h2>商品明细</h2></div><div class="panel-head-actions"><span class="panel-meta">${groups.length} 个商品</span><button type="button" class="export-button" data-export="product" title="下载当前筛选后的商品汇总">下载 Excel</button></div></div>${groups.length ? `<div class="table-wrap"><table class="resizable-table" data-resize-key="product-carrier-v4"><colgroup><col><col><col><col><col><col><col><col></colgroup><thead><tr><th>商品 / 项目编码</th><th>品类</th><th class="num">${sortButton('支付总GMV','gmv')}</th><th class="num">${sortButton('直播GMV','live')}</th><th class="num">${sortButton('短视频GMV','video')}</th><th class="num">${sortButton('商品卡GMV','card')}</th><th class="num">${sortButton(incomeTableLabel(),'income')}</th><th class="num">${sortButton('结算率','settlementRate')}</th></tr></thead><tbody>${body}</tbody></table></div>` : `<div class="empty"><strong>${empty}</strong>${state.mode !== 'all' ? '当前还没有该业务类型的数据。' : ''}</div>`}</section>`;
+        return `${renderMetrics(stat)}<section class="panel"><div class="panel-head"><div><h2>商品明细</h2></div><div class="panel-head-actions"><span class="panel-meta">${groups.length} 个商品</span><button type="button" class="export-button" data-export="product" title="下载当前筛选后的商品汇总">下载 Excel</button></div></div>${groups.length ? `<div class="table-wrap"><table class="resizable-table" data-resize-key="product-carrier-v4"><colgroup><col><col><col><col><col><col><col><col></colgroup><thead><tr><th>商品 / 项目编码</th><th title="品类层级：大类 › 中类；搜索框支持任意一级">品类</th><th class="num">${sortButton('支付总GMV','gmv')}</th><th class="num">${sortButton('直播GMV','live')}</th><th class="num">${sortButton('短视频GMV','video')}</th><th class="num">${sortButton('商品卡GMV','card')}</th><th class="num">${sortButton(incomeTableLabel(),'income')}</th><th class="num">${sortButton('结算率','settlementRate')}</th></tr></thead><tbody>${body}</tbody></table></div>` : `<div class="empty"><strong>${empty}</strong>${state.mode !== 'all' ? '当前还没有该业务类型的数据。' : ''}</div>`}</section>`;
       }
 
       // 2026-11-25：达人展开的商品款数（与内部版同步，由 5 款改为 10 款）
